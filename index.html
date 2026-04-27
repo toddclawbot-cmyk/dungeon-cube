@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Dungeon Cube</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #0a0a0f;
+            font-family: 'Press Start 2P', monospace;
+            touch-action: none;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+        #gameCanvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+        }
+        #muteBtn {
+            position: fixed;
+            top: 12px;
+            right: 12px;
+            z-index: 100;
+            background: rgba(0,0,0,0.5);
+            border: 2px solid #ffd700;
+            color: #ffd700;
+            font-family: 'Press Start 2P', monospace;
+            font-size: 10px;
+            padding: 8px 10px;
+            cursor: pointer;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <button id="muteBtn">SOUND: ON</button>
+    <script>
+    (function() {
+        'use strict';
+
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const muteBtn = document.getElementById('muteBtn');
+
+        // Audio
+        let audioCtx = null;
+        let soundEnabled = true;
+
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        function playSound(type) {
+            if (!soundEnabled || !audioCtx) return;
+            try {
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                const now = audioCtx.currentTime;
+
+                switch(type) {
+                    case 'jump':
+                        osc.type = 'square';
+                        osc.frequency.setValueAtTime(280, now);
+                        osc.frequency.exponentialRampToValueAtTime(560, now + 0.08);
+                        gain.gain.setValueAtTime(0.15, now);
+                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                        osc.start(now);
+                        osc.stop(now + 0.1);
+                        break;
+                    case 'gem':
+                        osc.type = 'square';
+                        osc.frequency.setValueAtTime(880, now);
+                        osc.frequency.setValueAtTime(1100, now + 0.05);
+                        osc.frequency.setValueAtTime(1320, now + 0.1);
+                        gain.gain.setValueAtTime(0.12, now);
+                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+                        osc.start(now);
+                        osc.stop(now + 0.15);
+                        break;
+                    case 'death':
+                        osc.type = 'sawtooth';
+                        osc.frequency.setValueAtTime(300, now);
+                        osc.frequency.exponentialRampToValueAtTime(80, now + 0.4);
+                        gain.gain.setValueAtTime(0.2, now);
+                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+                        osc.start(now);
+                        osc.stop(now + 0.4);
+                        break;
+                    case 'heart':
+                        osc.type = 'sine';
+                        osc.frequency.setValueAtTime(520, now);
+                        osc.frequency.setValueAtTime(660, now + 0.08);
+                        osc.frequency.setValueAtTime(780, now + 0.16);
+                        gain.gain.setValueAtTime(0.15, now);
+                        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                        osc.start(now);
+                        osc.stop(now + 0.3);
+                        break;
+                }
+            } catch(e) {}
+        }
+
+        muteBtn.addEventListener('click', () => {
+            soundEnabled = !soundEnabled;
+            muteBtn.textContent = soundEnabled ? 'SOUND: ON' : 'SOUND: OFF';
+        });
+
+        // Canvas sizing
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        resize();
+        window.addEventListener('resize', resize);
+
+        // Colors
+        const COLORS = {
+            bg1: '#1a0a2e',
+            bg2: '#2d1b4e',
+            platform: '#8b4513',
+            platformLight: '#cd853f',
+            lava: '#ff4500',
+            lavaDark: '#cc3700',
+            spike: '#888888',
+            spikeDark: '#555555',
+            gem: '#ffd700',
+            gemLight: '#ffec80',
+            heart: '#ff4466',
+            heartDark: '#cc2244',
+            cube: '#f0f0f0',
+            cubeGlow: '#00ffff',
+            text: '#ffffff',
+            textGold: '#ffd700'
+        };
+
+        // Game constants
+        const GRAVITY = 0.6;
+        const JUMP_FORCE = -13;
+        const BASE_SPEED = 4;
+        const GROUND_Y_RATIO = 0.75;
+
+        // Game state
+        let gameState = 'TITLE';
+        let score = 0;
+        let highScore = parseInt(localStorage.getItem('dungeonCubeHighScore')) || 0;
+        let lives = 3;
+        let speed = BASE_SPEED;
+        let distance = 0;
+        let difficultyTimer = 0;
+        let screenShake = 0;
+        let hintOpacity = 1;
+        let hintFaded = false;
+
+        // Cube (player)
+        const cube = {
+            x: 0,
+            y: 0,
+            w: 32,
+            h: 32,
+            vy: 0,
+            onGround: false,
+            canDoubleJump: true,
+            expression: 'normal',
+            expressionTimer: 0,
+            blinkTimer: 0,
+            isBlinking: false,
+            trail: [],
+            invincible: 0,
+            deadTimer: 0
+        };
+
+        // World
+        let platforms = [];
+        let obstacles = [];
+        let gems = [];
+        let hearts = [];
+        let particles = [];
+        let lavaBubbles = [];
+        let boulders = [];
+        let bgStars = [];
+        let bgStalactites = [];
+
+        // Parallax layers
+        let bg1Offset = 0;
+        let bg2Offset = 0;
+        let bg3Offset = 0;
+
+        // Ground
+        let groundY = 0;
+
+        // Input
+        let jumpPressed = false;
+        let jumpConsumed = false;
+
+        function init() {
+            groundY = canvas.height * GROUND_Y_RATIO;
+            cube.x = canvas.width * 0.2;
+            cube.y = groundY - cube.h;
+            cube.vy = 0;
+            cube.onGround = true;
+            cube.canDoubleJump = true;
+            cube.expression = 'normal';
+            cube.invincible = 0;
+            cube.deadTimer = 0;
+            cube.trail = [];
+
+            platforms = [];
+            obstacles = [];
+            gems = [];
+            hearts = [];
+            particles = [];
+            lavaBubbles = [];
+            boulders = [];
+
+            // Generate background elements
+            bgStars = [];
+            for (let i = 0; i < 80; i++) {
+                bgStars.push({
+                    x: Math.random() * canvas.width * 2,
+                    y: Math.random() * groundY * 0.7,
+                    size: Math.random() < 0.3 ? 2 : 1,
+                    twinkle: Math.random() * Math.PI * 2
+                });
+            }
+
+            bgStalactites = [];
+            for (let i = 0; i < 20; i++) {
+                bgStalactites.push({
+                    x: i * (canvas.width / 10) + Math.random() * 50,
+                    h: 40 + Math.random() * 80,
+                    w: 8 + Math.random() * 12
+                });
+            }
+
+            // Generate initial platforms
+            let px = 0;
+            while (px < canvas.width + 400) {
+                const pw = 80 + Math.random() * 120;
+                const ph = 20;
+                const py = groundY - ph - Math.random() * 120;
+                const moving = Math.random() < 0.25;
+                platforms.push({
+                    x: px,
+                    y: py,
+                    w: pw,
+                    h: ph,
+                    baseY: py,
+                    vy: moving ? (Math.random() < 0.5 ? -0.8 : 0.8) : 0,
+                    moving: moving
+                });
+
+                // Add gem on platform
+                if (Math.random() < 0.5) {
+                    gems.push({
+                        x: px + pw / 2 - 8,
+                        y: py - 30,
+                        w: 16,
+                        h: 16,
+                        collected: false,
+                        sparkle: 0
+                    });
+                }
+
+                px += pw + 100 + Math.random() * 100;
+            }
+
+            // Initial lava pits
+            for (let i = 0; i < 3; i++) {
+                obstacles.push({
+                    type: 'lava',
+                    x: 200 + i * 350,
+                    y: groundY,
+                    w: 80 + Math.random() * 40,
+                    h: 20,
+                    bubbleTimer: Math.random() * 60
+                });
+            }
+
+            // Initial spikes
+            for (let i = 0; i < 2; i++) {
+                obstacles.push({
+                    type: 'spike',
+                    x: 400 + i * 400,
+                    y: groundY - 24,
+                    w: 32,
+                    h: 24
+                });
+            }
+
+            score = 0;
+            lives = 3;
+            speed = BASE_SPEED;
+            distance = 0;
+            difficultyTimer = 0;
+            screenShake = 0;
+            hintOpacity = 1;
+            hintFaded = false;
+        }
+
+        function spawnPlatform() {
+            const lastPlat = platforms[platforms.length - 1];
+            const gap = 100 + Math.random() * (60 + difficultyTimer * 2);
+            const pw = 80 + Math.random() * 120;
+            const ph = 20;
+            const py = groundY - ph - 40 - Math.random() * 140;
+            const moving = Math.random() < 0.25 && difficultyTimer > 5;
+
+            platforms.push({
+                x: lastPlat ? lastPlat.x + lastPlat.w + gap : canvas.width,
+                y: py,
+                w: pw,
+                h: ph,
+                baseY: py,
+                vy: moving ? (Math.random() < 0.5 ? -0.8 : 0.8) : 0,
+                moving: moving
+            });
+
+            // Gem on platform
+            if (Math.random() < 0.55) {
+                gems.push({
+                    x: (lastPlat ? lastPlat.x + lastPlat.w + gap : canvas.width) + pw / 2 - 8,
+                    y: py - 30,
+                    w: 16,
+                    h: 16,
+                    collected: false,
+                    sparkle: 0
+                });
+            }
+
+            // Occasional heart
+            if (Math.random() < 0.08 && hearts.length < 1) {
+                hearts.push({
+                    x: (lastPlat ? lastPlat.x + lastPlat.w + gap : canvas.width) + pw / 2 - 12,
+                    y: py - 50,
+                    w: 24,
+                    h: 24,
+                    collected: false,
+                    float: 0
+                });
+            }
+        }
+
+        function spawnObstacle() {
+            const type = Math.random() < 0.35 ? 'lava' : (Math.random() < 0.6 ? 'spike' : 'boulder');
+            const lastObs = obstacles[obstacles.length - 1];
+            const ox = lastObs ? lastObs.x + lastObs.w + 200 + Math.random() * 150 : canvas.width + 200;
+
+            if (type === 'lava') {
+                obstacles.push({
+                    type: 'lava',
+                    x: ox,
+                    y: groundY,
+                    w: 80 + Math.random() * 60,
+                    h: 20,
+                    bubbleTimer: Math.random() * 60
+                });
+            } else if (type === 'spike') {
+                obstacles.push({
+                    type: 'spike',
+                    x: ox,
+                    y: groundY - 24,
+                    w: 32,
+                    h: 24
+                });
+            } else {
+                // Boulder
+                const targetX = ox + 100 + Math.random() * 200;
+                boulders.push({
+                    x: targetX,
+                    y: -60,
+                    w: 40,
+                    h: 40,
+                    shadow: { x: targetX, y: groundY - 40, scale: 1 },
+                    falling: false,
+                    warning: 60,
+                    vy: 0
+                });
+            }
+        }
+
+        function spawnParticles(x, y, color, count, speed) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: (Math.random() - 0.5) * speed,
+                    vy: (Math.random() - 0.5) * speed - 2,
+                    life: 30 + Math.random() * 20,
+                    maxLife: 50,
+                    color: color,
+                    size: 2 + Math.random() * 3
+                });
+            }
+        }
+
+        function handleInput() {
+            if (gameState === 'TITLE') {
+                if (jumpPressed) {
+                    initAudio();
+                    gameState = 'PLAYING';
+                    init();
+                    jumpPressed = false;
+                }
+            } else if (gameState === 'PLAYING') {
+                if (jumpPressed && !jumpConsumed) {
+                    jumpConsumed = true;
+                    if (cube.onGround) {
+                        cube.vy = JUMP_FORCE;
+                        cube.onGround = false;
+                        cube.canDoubleJump = true;
+                        cube.expression = 'jump';
+                        cube.expressionTimer = 15;
+                        playSound('jump');
+                        spawnParticles(cube.x + cube.w/2, cube.y + cube.h, '#aaaaaa', 5, 3);
+                    } else if (cube.canDoubleJump) {
+                        cube.vy = JUMP_FORCE * 0.85;
+                        cube.canDoubleJump = false;
+                        cube.expression = 'jump';
+                        cube.expressionTimer = 15;
+                        playSound('jump');
+                        spawnParticles(cube.x + cube.w/2, cube.y + cube.h, '#00ffff', 5, 4);
+                    }
+                    hintFaded = true;
+                }
+                if (!jumpPressed) {
+                    jumpConsumed = false;
+                }
+            } else if (gameState === 'GAMEOVER') {
+                if (jumpPressed) {
+                    jumpPressed = false;
+                    gameState = 'TITLE';
+                }
+            }
+        }
+
+        function update() {
+            if (gameState !== 'PLAYING') return;
+
+            // Increase difficulty
+            difficultyTimer += 0.01;
+            speed = BASE_SPEED + difficultyTimer * 0.15;
+            distance += speed;
+            score = Math.floor(distance / 10);
+
+            if (score > highScore) {
+                highScore = score;
+                localStorage.setItem('dungeonCubeHighScore', highScore);
+            }
+
+            // Screen shake decay
+            if (screenShake > 0) screenShake *= 0.9;
+
+            // Hint fade
+            if (hintFaded && hintOpacity > 0) {
+                hintOpacity -= 0.02;
+            }
+
+            // Expression timer
+            if (cube.expressionTimer > 0) {
+                cube.expressionTimer--;
+            } else {
+                cube.expression = 'normal';
+            }
+
+            // Blink timer
+            cube.blinkTimer++;
+            if (cube.blinkTimer > 120) {
+                cube.isBlinking = true;
+                if (cube.blinkTimer > 128) {
+                    cube.isBlinking = false;
+                    cube.blinkTimer = 0;
+                }
+            }
+
+            // Invincibility timer
+            if (cube.invincible > 0) cube.invincible--;
+
+            // Trail
+            cube.trail.unshift({ x: cube.x + cube.w/2, y: cube.y + cube.h/2 });
+            if (cube.trail.length > 8) cube.trail.pop();
+
+            // Cube physics
+            cube.vy += GRAVITY;
+            cube.y += cube.vy;
+
+            // Ground collision
+            if (cube.y + cube.h > groundY) {
+                cube.y = groundY - cube.h;
+                cube.vy = 0;
+                cube.onGround = true;
+                cube.canDoubleJump = true;
+            }
+
+            // Platform collision
+            for (const plat of platforms) {
+                if (plat.moving) {
+                    plat.y += plat.vy;
+                    if (plat.y < plat.baseY - 60 || plat.y > plat.baseY + 60) {
+                        plat.vy *= -1;
+                    }
+                }
+
+                if (cube.vy >= 0 &&
+                    cube.x + cube.w > plat.x &&
+                    cube.x < plat.x + plat.w &&
+                    cube.y + cube.h > plat.y &&
+                    cube.y + cube.h < plat.y + plat.h + cube.vy + 5) {
+                    cube.y = plat.y - cube.h;
+                    cube.vy = 0;
+                    cube.onGround = true;
+                    cube.canDoubleJump = true;
+                    if (Math.abs(plat.vy) > 0) {
+                        cube.expression = 'surprised';
+                        cube.expressionTimer = 20;
+                    }
+                }
+            }
+
+            // Pit death (fell below ground)
+            if (cube.y > canvas.height + 50) {
+                loseLife();
+            }
+
+            // Move world
+            bg1Offset = (bg1Offset + speed * 0.2) % canvas.width;
+            bg2Offset = (bg2Offset + speed * 0.5) % (canvas.width / 2);
+            bg3Offset = (bg3Offset + speed) % 200;
+
+            // Update platforms
+            for (let i = platforms.length - 1; i >= 0; i--) {
+                platforms[i].x -= speed;
+                if (platforms[i].x + platforms[i].w < -50) {
+                    platforms.splice(i, 1);
+                }
+            }
+
+            // Spawn new platforms
+            const lastPlat = platforms[platforms.length - 1];
+            if (!lastPlat || lastPlat.x < canvas.width) {
+                spawnPlatform();
+            }
+
+            // Update obstacles
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                obstacles[i].x -= speed;
+                if (obstacles[i].x + obstacles[i].w < -50) {
+                    obstacles.splice(i, 1);
+                }
+            }
+
+            // Spawn obstacles
+            if (Math.random() < 0.01 + difficultyTimer * 0.001) {
+                spawnObstacle();
+            }
+
+            // Update gems
+            for (const gem of gems) {
+                gem.x -= speed;
+                gem.sparkle += 0.1;
+                if (!gem.collected &&
+                    cube.x + cube.w > gem.x &&
+                    cube.x < gem.x + gem.w &&
+                    cube.y + cube.h > gem.y &&
+                    cube.y < gem.y + gem.h) {
+                    gem.collected = true;
+                    score += 50;
+                    cube.expression = 'happy';
+                    cube.expressionTimer = 25;
+                    playSound('gem');
+                    spawnParticles(gem.x + 8, gem.y + 8, COLORS.gem, 10, 5);
+                }
+            }
+            gems = gems.filter(g => !g.collected && g.x > -50);
+
+            // Update hearts
+            for (const heart of hearts) {
+                heart.x -= speed;
+                heart.float += 0.08;
+                if (!heart.collected &&
+                    cube.x + cube.w > heart.x &&
+                    cube.x < heart.x + heart.w &&
+                    cube.y + cube.h > heart.y &&
+                    cube.y < heart.y + heart.h) {
+                    heart.collected = true;
+                    if (lives < 3) lives++;
+                    cube.expression = 'happy';
+                    cube.expressionTimer = 30;
+                    playSound('heart');
+                    spawnParticles(heart.x + 12, heart.y + 12, COLORS.heart, 12, 5);
+                }
+            }
+            hearts = hearts.filter(h => !h.collected && h.x > -50);
+
+            // Update boulders
+            for (let i = boulders.length - 1; i >= 0; i--) {
+                const b = boulders[i];
+                b.x -= speed;
+
+                if (!b.falling) {
+                    b.warning--;
+                    b.shadow.x -= speed;
+                    if (b.warning <= 0) {
+                        b.falling = true;
+                    }
+                } else {
+                    b.vy += 0.4;
+                    b.y += b.vy;
+                    if (b.y + b.h >= groundY) {
+                        b.y = groundY - b.h;
+                        b.vy = 0;
+                        b.falling = false;
+                        b.warning = 120 + Math.random() * 60;
+                        b.x = cube.x + 300 + Math.random() * 300;
+                        b.shadow.x = b.x;
+                        b.y = -60;
+                        screenShake = 8;
+                    }
+                }
+
+                // Collision with cube
+                if (cube.invincible === 0 &&
+                    b.x + b.w > cube.x &&
+                    b.x < cube.x + cube.w &&
+                    b.y + b.h > cube.y &&
+                    b.y < cube.y + cube.h) {
+                    loseLife();
+                }
+
+                if (b.x < -100) {
+                    boulders.splice(i, 1);
+                }
+            }
+
+            // Update lava bubbles
+            for (const obs of obstacles) {
+                if (obs.type === 'lava') {
+                    obs.bubbleTimer++;
+                    if (obs.bubbleTimer > 30) {
+                        obs.bubbleTimer = 0;
+                        lavaBubbles.push({
+                            x: obs.x + Math.random() * obs.w,
+                            y: obs.y - 5,
+                            vy: -1 - Math.random() * 2,
+                            life: 30,
+                            maxLife: 30
+                        });
+                    }
+                }
+            }
+
+            // Lava collision
+            for (const obs of obstacles) {
+                if (obs.type === 'lava' && cube.invincible === 0 &&
+                    cube.x + cube.w > obs.x &&
+                    cube.x < obs.x + obs.w &&
+                    cube.y + cube.h > obs.y - 5) {
+                    loseLife();
+                }
+                if (obs.type === 'spike' && cube.invincible === 0 &&
+                    cube.x + cube.w > obs.x + 4 &&
+                    cube.x < obs.x + obs.w - 4 &&
+                    cube.y + cube.h > obs.y &&
+                    cube.y + cube.h < obs.y + obs.h) {
+                    loseLife();
+                }
+            }
+
+            // Update lava bubbles
+            for (let i = lavaBubbles.length - 1; i >= 0; i--) {
+                lavaBubbles[i].y += lavaBubbles[i].vy;
+                lavaBubbles[i].life--;
+                if (lavaBubbles[i].life <= 0) {
+                    lavaBubbles.splice(i, 1);
+                }
+            }
+
+            // Update particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vy += 0.15;
+                p.life--;
+                if (p.life <= 0) {
+                    particles.splice(i, 1);
+                }
+            }
+        }
+
+        function loseLife() {
+            lives--;
+            cube.invincible = 90;
+            cube.expression = 'dizzy';
+            cube.expressionTimer = 60;
+            playSound('death');
+            screenShake = 15;
+            spawnParticles(cube.x + cube.w/2, cube.y + cube.h/2, '#ffffff', 15, 6);
+
+            if (lives <= 0) {
+                gameState = 'GAMEOVER';
+            } else {
+                cube.y = groundY - cube.h - 100;
+                cube.vy = 0;
+            }
+        }
+
+        function drawPixelText(text, x, y, size, color) {
+            ctx.fillStyle = color;
+            ctx.font = `${size}px 'Press Start 2P', monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            // Shadow
+            ctx.fillStyle = 'rgba(0,0,0,0.5)';
+            ctx.fillText(text, x + 2, y + 2);
+
+            ctx.fillStyle = color;
+            ctx.fillText(text, x, y);
+        }
+
+        function drawCube() {
+            const cx = cube.x;
+            const cy = cube.y;
+            const cw = cube.w;
+            const ch = cube.h;
+
+            // Skip drawing sometimes when invincible (flash)
+            if (cube.invincible > 0 && Math.floor(cube.invincible / 5) % 2 === 0) {
+                return;
+            }
+
+            // Trail glow
+            for (let i = 0; i < cube.trail.length; i++) {
+                const t = cube.trail[i];
+                const alpha = (1 - i / cube.trail.length) * 0.3;
+                ctx.fillStyle = `rgba(0, 255, 255, ${alpha})`;
+                const size = cw * (1 - i / cube.trail.length) * 0.5;
+                ctx.fillRect(t.x - size/2, t.y - size/2, size, size);
+            }
+
+            // Glow
+            ctx.shadowColor = COLORS.cubeGlow;
+            ctx.shadowBlur = 15;
+
+            // Body
+            ctx.fillStyle = COLORS.cube;
+            ctx.fillRect(cx + 2, cy + 2, cw - 4, ch - 4);
+
+            // Border
+            ctx.strokeStyle = COLORS.cubeGlow;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(cx + 2, cy + 2, cw - 4, ch - 4);
+
+            ctx.shadowBlur = 0;
+
+            // Eyes
+            const eyeY = cy + ch * 0.35;
+            const eyeSpacing = 6;
+            const eyeX = cx + cw / 2;
+            const blinkH = cube.isBlinking ? 1 : 4;
+
+            ctx.fillStyle = '#333333';
+
+            if (cube.expression === 'dizzy') {
+                // X eyes
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = '#333333';
+                ctx.beginPath();
+                ctx.moveTo(eyeX - eyeSpacing - 3, eyeY - 3);
+                ctx.lineTo(eyeX - eyeSpacing + 3, eyeY + 3);
+                ctx.moveTo(eyeX - eyeSpacing + 3, eyeY - 3);
+                ctx.lineTo(eyeX - eyeSpacing - 3, eyeY + 3);
+                ctx.moveTo(eyeX + eyeSpacing - 3, eyeY - 3);
+                ctx.lineTo(eyeX + eyeSpacing + 3, eyeY + 3);
+                ctx.moveTo(eyeX + eyeSpacing + 3, eyeY - 3);
+                ctx.lineTo(eyeX + eyeSpacing - 3, eyeY + 3);
+                ctx.stroke();
+            } else if (cube.expression === 'happy') {
+                // Happy closed eyes
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = '#333333';
+                ctx.beginPath();
+                ctx.arc(eyeX - eyeSpacing, eyeY, 3, 0, Math.PI);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(eyeX + eyeSpacing, eyeY, 3, 0, Math.PI);
+                ctx.stroke();
+            } else if (cube.expression === 'surprised') {
+                // O eyes
+                ctx.beginPath();
+                ctx.arc(eyeX - eyeSpacing, eyeY, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(eyeX + eyeSpacing, eyeY, 3, 0, Math.PI * 2);
+                ctx.fill();
+            } else {
+                // Normal eyes
+                ctx.fillRect(eyeX - eyeSpacing - 3, eyeY - blinkH/2, 6, blinkH);
+                ctx.fillRect(eyeX + eyeSpacing - 3, eyeY - blinkH/2, 6, blinkH);
+            }
+
+            // Mouth
+            const mouthY = cy + ch * 0.65;
+            ctx.strokeStyle = '#333333';
+            ctx.lineWidth = 2;
+
+            if (cube.expression === 'happy') {
+                ctx.beginPath();
+                ctx.arc(eyeX, mouthY - 2, 4, 0, Math.PI);
+                ctx.stroke();
+            } else if (cube.expression === 'dizzy') {
+                ctx.beginPath();
+                ctx.moveTo(eyeX - 4, mouthY);
+                ctx.lineTo(eyeX + 4, mouthY);
+                ctx.stroke();
+            } else if (cube.expression === 'surprised') {
+                ctx.beginPath();
+                ctx.arc(eyeX, mouthY, 3, 0, Math.PI * 2);
+                ctx.stroke();
+            } else if (cube.expression === 'jump') {
+                ctx.beginPath();
+                ctx.arc(eyeX, mouthY + 2, 3, 0, Math.PI);
+                ctx.stroke();
+            }
+        }
+
+        function draw() {
+            // Apply screen shake
+            ctx.save();
+            if (screenShake > 0.5) {
+                ctx.translate(
+                    (Math.random() - 0.5) * screenShake,
+                    (Math.random() - 0.5) * screenShake
+                );
+            }
+
+            // Background layer 1 - deep space
+            const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+            gradient.addColorStop(0, '#0a0612');
+            gradient.addColorStop(0.5, COLORS.bg1);
+            gradient.addColorStop(1, COLORS.bg2);
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Stars (parallax layer 1)
+            ctx.fillStyle = '#ffffff';
+            for (const star of bgStars) {
+                const sx = ((star.x - bg1Offset) % (canvas.width * 2) + canvas.width * 2) % (canvas.width * 2) - canvas.width * 0.5;
+                const twinkle = 0.5 + Math.sin(star.twinkle + Date.now() * 0.003) * 0.5;
+                ctx.globalAlpha = twinkle * 0.7;
+                ctx.fillRect(sx, star.y, star.size, star.size);
+            }
+            ctx.globalAlpha = 1;
+
+            // Mist effect
+            ctx.fillStyle = 'rgba(100, 80, 140, 0.1)';
+            for (let i = 0; i < 3; i++) {
+                const mistX = ((i * 400 - bg1Offset * 0.3) % (canvas.width + 400)) - 200;
+                ctx.beginPath();
+                ctx.ellipse(mistX, groundY - 50, 200, 40, 0, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Stalactites (parallax layer 2)
+            for (const stal of bgStalactites) {
+                const sx = ((stal.x - bg2Offset) % (canvas.width + 200));
+                ctx.fillStyle = '#2a1540';
+                ctx.beginPath();
+                ctx.moveTo(sx, 0);
+                ctx.lineTo(sx + stal.w, 0);
+                ctx.lineTo(sx + stal.w / 2, stal.h);
+                ctx.closePath();
+                ctx.fill();
+            }
+
+            // Ground
+            ctx.fillStyle = '#3d2817';
+            ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
+
+            // Ground top edge
+            ctx.fillStyle = COLORS.platform;
+            ctx.fillRect(0, groundY, canvas.width, 4);
+
+            // Draw platforms
+            for (const plat of platforms) {
+                // Platform shadow
+                ctx.fillStyle = 'rgba(0,0,0,0.3)';
+                ctx.fillRect(plat.x + 4, plat.y + 4, plat.w, plat.h);
+
+                // Platform body
+                ctx.fillStyle = COLORS.platform;
+                ctx.fillRect(plat.x, plat.y, plat.w, plat.h);
+
+                // Platform top highlight
+                ctx.fillStyle = COLORS.platformLight;
+                ctx.fillRect(plat.x, plat.y, plat.w, 4);
+
+                // Platform texture lines
+                ctx.fillStyle = 'rgba(0,0,0,0.2)';
+                for (let i = 0; i < plat.w; i += 12) {
+                    ctx.fillRect(plat.x + i, plat.y + 6, 2, plat.h - 8);
+                }
+            }
+
+            // Draw obstacles
+            for (const obs of obstacles) {
+                if (obs.type === 'lava') {
+                    // Lava glow
+                    ctx.fillStyle = 'rgba(255, 69, 0, 0.3)';
+                    ctx.fillRect(obs.x - 5, obs.y - 10, obs.w + 10, obs.h + 10);
+
+                    // Lava body
+                    ctx.fillStyle = COLORS.lava;
+                    ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+
+                    // Lava top bubbles
+                    ctx.fillStyle = COLORS.lavaDark;
+                    for (let i = 0; i < obs.w; i += 10) {
+                        const bx = obs.x + i + Math.sin(Date.now() * 0.01 + i) * 3;
+                        ctx.beginPath();
+                        ctx.arc(bx + 5, obs.y, 3, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                } else if (obs.type === 'spike') {
+                    // Spike
+                    ctx.fillStyle = COLORS.spike;
+                    ctx.beginPath();
+                    ctx.moveTo(obs.x, obs.y + obs.h);
+                    ctx.lineTo(obs.x + obs.w / 2, obs.y);
+                    ctx.lineTo(obs.x + obs.w, obs.y + obs.h);
+                    ctx.closePath();
+                    ctx.fill();
+
+                    ctx.fillStyle = COLORS.spikeDark;
+                    ctx.beginPath();
+                    ctx.moveTo(obs.x + obs.w / 2, obs.y);
+                    ctx.lineTo(obs.x + obs.w, obs.y + obs.h);
+                    ctx.lineTo(obs.x + obs.w / 2, obs.y + obs.h);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+            }
+
+            // Draw lava bubbles
+            for (const bubble of lavaBubbles) {
+                const alpha = bubble.life / bubble.maxLife;
+                ctx.fillStyle = `rgba(255, 200, 100, ${alpha})`;
+                ctx.beginPath();
+                ctx.arc(bubble.x, bubble.y, 3 * alpha, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Draw boulders
+            for (const b of boulders) {
+                // Shadow on ground
+                if (!b.falling) {
+                    const shadowScale = 0.5 + (b.warning / 120) * 0.5;
+                    ctx.fillStyle = `rgba(0, 0, 0, ${0.4 * shadowScale})`;
+                    ctx.beginPath();
+                    ctx.ellipse(b.shadow.x + b.w/2, groundY - 2, b.w/2 * shadowScale, 6 * shadowScale, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Warning indicator
+                if (!b.falling && b.warning < 60) {
+                    ctx.fillStyle = `rgba(255, 0, 0, ${0.5 + Math.sin(Date.now() * 0.02) * 0.3})`;
+                    ctx.beginPath();
+                    ctx.moveTo(b.x + b.w/2, b.y - 20);
+                    ctx.lineTo(b.x + b.w/2 - 6, b.y - 30);
+                    ctx.lineTo(b.x + b.w/2 + 6, b.y - 30);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+
+                // Boulder
+                ctx.fillStyle = '#666666';
+                ctx.beginPath();
+                ctx.arc(b.x + b.w/2, b.y + b.h/2, b.w/2, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = '#888888';
+                ctx.beginPath();
+                ctx.arc(b.x + b.w/2 - 4, b.y + b.h/2 - 4, b.w/3, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Cracks
+                ctx.strokeStyle = '#444444';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(b.x + b.w/2 - 8, b.y + b.h/2 - 5);
+                ctx.lineTo(b.x + b.w/2 + 2, b.y + b.h/2 + 8);
+                ctx.stroke();
+            }
+
+            // Draw gems
+            for (const gem of gems) {
+                if (gem.collected) continue;
+
+                const sparkle = Math.sin(gem.sparkle) * 2;
+                ctx.shadowColor = COLORS.gem;
+                ctx.shadowBlur = 10 + sparkle;
+
+                ctx.fillStyle = COLORS.gem;
+                ctx.beginPath();
+                ctx.moveTo(gem.x + gem.w/2, gem.y);
+                ctx.lineTo(gem.x + gem.w, gem.y + gem.h * 0.4);
+                ctx.lineTo(gem.x + gem.w * 0.7, gem.y + gem.h);
+                ctx.lineTo(gem.x + gem.w * 0.3, gem.y + gem.h);
+                ctx.lineTo(gem.x, gem.y + gem.h * 0.4);
+                ctx.closePath();
+                ctx.fill();
+
+                // Highlight
+                ctx.fillStyle = COLORS.gemLight;
+                ctx.beginPath();
+                ctx.moveTo(gem.x + gem.w/2, gem.y + 2);
+                ctx.lineTo(gem.x + gem.w - 4, gem.y + gem.h * 0.4);
+                ctx.lineTo(gem.x + gem.w/2, gem.y + gem.h * 0.5);
+                ctx.closePath();
+                ctx.fill();
+
+                ctx.shadowBlur = 0;
+            }
+
+            // Draw hearts
+            for (const heart of hearts) {
+                if (heart.collected) continue;
+
+                const floatY = Math.sin(heart.float) * 3;
+                const hx = heart.x;
+                const hy = heart.y + floatY;
+
+                ctx.fillStyle = COLORS.heart;
+                ctx.beginPath();
+                ctx.moveTo(hx + heart.w/2, hy + heart.h * 0.3);
+                ctx.bezierCurveTo(hx + heart.w/2, hy, hx, hy, hx, hy + heart.h * 0.3);
+                ctx.bezierCurveTo(hx, hy + heart.h * 0.6, hx + heart.w/2, hy + heart.h, hx + heart.w/2, hy + heart.h);
+                ctx.bezierCurveTo(hx + heart.w/2, hy + heart.h, hx + heart.w, hy + heart.h * 0.6, hx + heart.w, hy + heart.h * 0.3);
+                ctx.bezierCurveTo(hx + heart.w, hy, hx + heart.w/2, hy, hx + heart.w/2, hy + heart.h * 0.3);
+                ctx.fill();
+
+                // Highlight
+                ctx.fillStyle = '#ff8899';
+                ctx.beginPath();
+                ctx.arc(hx + heart.w * 0.3, hy + heart.h * 0.35, 3, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Draw particles
+            for (const p of particles) {
+                const alpha = p.life / p.maxLife;
+                ctx.fillStyle = p.color;
+                ctx.globalAlpha = alpha;
+                ctx.fillRect(p.x - p.size/2, p.y - p.size/2, p.size, p.size);
+            }
+            ctx.globalAlpha = 1;
+
+            // Draw cube
+            if (gameState === 'PLAYING' || gameState === 'GAMEOVER') {
+                drawCube();
+            }
+
+            ctx.restore();
+
+            // UI Layer (no shake)
+            if (gameState === 'TITLE') {
+                drawTitleScreen();
+            } else if (gameState === 'PLAYING') {
+                drawHUD();
+                if (hintOpacity > 0) {
+                    ctx.globalAlpha = hintOpacity;
+                    drawPixelText('TAP TO JUMP', canvas.width / 2, canvas.height / 2, 16, '#ffffff');
+                    ctx.globalAlpha = 1;
+                }
+            } else if (gameState === 'GAMEOVER') {
+                drawHUD();
+                drawGameOver();
+            }
+        }
+
+        function drawTitleScreen() {
+            // Darken background
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Title
+            drawPixelText('DUNGEON', canvas.width / 2, canvas.height * 0.3, Math.min(40, canvas.width * 0.08), COLORS.textGold);
+            drawPixelText('CUBE', canvas.width / 2, canvas.height * 0.3 + 50, Math.min(48, canvas.width * 0.1), COLORS.cubeGlow);
+
+            // Cube preview
+            ctx.save();
+            ctx.shadowColor = COLORS.cubeGlow;
+            ctx.shadowBlur = 20;
+            ctx.fillStyle = COLORS.cube;
+            ctx.fillRect(canvas.width/2 - 24, canvas.height * 0.52 - 24, 48, 48);
+            ctx.strokeStyle = COLORS.cubeGlow;
+            ctx.lineWidth = 3;
+            ctx.strokeRect(canvas.width/2 - 24, canvas.height * 0.52 - 24, 48, 48);
+            ctx.shadowBlur = 0;
+
+            // Eyes
+            ctx.fillStyle = '#333333';
+            ctx.fillRect(canvas.width/2 - 8, canvas.height * 0.52 - 6, 6, 4);
+            ctx.fillRect(canvas.width/2 + 2, canvas.height * 0.52 - 6, 6, 4);
+            ctx.restore();
+
+            // Tap to start
+            const blink = Math.sin(Date.now() * 0.005) > 0;
+            if (blink) {
+                drawPixelText('TAP TO START', canvas.width / 2, canvas.height * 0.72, Math.min(14, canvas.width * 0.035), '#ffffff');
+            }
+
+            // High score
+            if (highScore > 0) {
+                drawPixelText(`HIGH SCORE: ${highScore}`, canvas.width / 2, canvas.height * 0.82, Math.min(12, canvas.width * 0.03), COLORS.textGold);
+            }
+
+            // Controls hint
+            drawPixelText('SPACE / TAP / CLICK TO JUMP', canvas.width / 2, canvas.height * 0.9, Math.min(10, canvas.width * 0.025), '#888888');
+            drawPixelText('DOUBLE TAP FOR DOUBLE JUMP', canvas.width / 2, canvas.height * 0.9 + 18, Math.min(10, canvas.width * 0.025), '#888888');
+        }
+
+        function drawHUD() {
+            // Lives
+            for (let i = 0; i < 3; i++) {
+                const hx = 20 + i * 30;
+                const hy = 25;
+                if (i < lives) {
+                    ctx.fillStyle = COLORS.heart;
+                } else {
+                    ctx.fillStyle = '#444444';
+                }
+                ctx.beginPath();
+                ctx.moveTo(hx + 10, hy + 5);
+                ctx.bezierCurveTo(hx + 10, hy, hx, hy, hx, hy + 5);
+                ctx.bezierCurveTo(hx, hy + 10, hx + 10, hy + 15, hx + 10, hy + 15);
+                ctx.bezierCurveTo(hx + 10, hy + 15, hx + 20, hy + 10, hx + 20, hy + 5);
+                ctx.bezierCurveTo(hx + 20, hy, hx + 10, hy, hx + 10, hy + 5);
+                ctx.fill();
+            }
+
+            // Score
+            drawPixelText(`${score}`, canvas.width / 2, 30, Math.min(16, canvas.width * 0.04), '#ffffff');
+
+            // Gem icon
+            ctx.fillStyle = COLORS.gem;
+            ctx.beginPath();
+            ctx.moveTo(canvas.width/2 - 40, 25);
+            ctx.lineTo(canvas.width/2 - 30, 18);
+            ctx.lineTo(canvas.width/2 - 20, 25);
+            ctx.lineTo(canvas.width/2 - 30, 35);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        function drawGameOver() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            drawPixelText('GAME OVER', canvas.width / 2, canvas.height * 0.35, Math.min(32, canvas.width * 0.07), '#ff4444');
+
+            drawPixelText(`SCORE: ${score}`, canvas.width / 2, canvas.height * 0.5, Math.min(16, canvas.width * 0.04), '#ffffff');
+
+            if (score >= highScore && score > 0) {
+                drawPixelText('NEW HIGH SCORE!', canvas.width / 2, canvas.height * 0.58, Math.min(14, canvas.width * 0.035), COLORS.textGold);
+            } else {
+                drawPixelText(`HIGH SCORE: ${highScore}`, canvas.width / 2, canvas.height * 0.58, Math.min(14, canvas.width * 0.035), COLORS.textGold);
+            }
+
+            const blink = Math.sin(Date.now() * 0.005) > 0;
+            if (blink) {
+                drawPixelText('TAP TO RETRY', canvas.width / 2, canvas.height * 0.72, Math.min(14, canvas.width * 0.035), '#ffffff');
+            }
+        }
+
+        function gameLoop() {
+            handleInput();
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Input handlers
+        function onJumpStart(e) {
+            e.preventDefault();
+            jumpPressed = true;
+            initAudio();
+        }
+        function onJumpEnd(e) {
+            e.preventDefault();
+            jumpPressed = false;
+        }
+
+        canvas.addEventListener('touchstart', onJumpStart, { passive: false });
+        canvas.addEventListener('touchend', onJumpEnd, { passive: false });
+        canvas.addEventListener('mousedown', onJumpStart);
+        canvas.addEventListener('mouseup', onJumpEnd);
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' || e.key === ' ') {
+                e.preventDefault();
+                jumpPressed = true;
+                initAudio();
+            }
+        });
+        document.addEventListener('keyup', (e) => {
+            if (e.code === 'Space' || e.key === ' ') {
+                jumpPressed = false;
+            }
+        });
+
+        // Prevent scrolling on mobile
+        document.body.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+
+        // Start
+        gameLoop();
+    })();
+    </script>
+</body>
+</html>
